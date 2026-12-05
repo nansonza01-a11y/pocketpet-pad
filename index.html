@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Pocket Pet Touchpad</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Mitr:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a playful toy remote for a lava dragon pet, few words, big target
+   IDEA: the pet's own round screen, held in your hand like a pebble of cooled lava
+   PICTURE: one big round pad = the board's 466x466 round screen, finger glow where you touch
+   COLOUR and TYPE: warm black stone, lava orange accent, cream text; Mitr (Thai + Latin)
+   LAYOUT: title + connect button on top, the pad fills the width, a short status line under it */
+:root{color-scheme:dark;--bg:#120e0c;--stone:#1d1714;--rim:#3a2a22;--lava:#ff7a2e;--glow:#ffb36b;--ink:#ffe9d6;--dim:#b09684}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(120% 80% at 50% 0%,#24170f 0%,var(--bg) 60%);color:var(--ink);
+  font:16px/1.5 Mitr,system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column;align-items:center;
+  padding:max(14px,env(safe-area-inset-top)) 16px max(14px,env(safe-area-inset-bottom));-webkit-user-select:none;user-select:none}
+header{width:100%;max-width:520px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:22px;font-weight:600;margin:0;line-height:1.1}
+h1 small{display:block;font-size:13px;font-weight:400;color:var(--dim)}
+button{font:inherit;font-size:16px;font-weight:600;min-height:48px;padding:0 20px;border-radius:24px;border:2px solid var(--lava);
+  background:var(--lava);color:#1a0d05;cursor:pointer;white-space:nowrap}
+button.on{background:transparent;color:var(--lava)}
+button:focus-visible{outline:3px solid var(--glow);outline-offset:3px}
+main{flex:1;width:100%;display:flex;align-items:center;justify-content:center;padding:16px 0}
+#pad{position:relative;width:min(92vw,62vh,520px);aspect-ratio:1;border-radius:50%;touch-action:none;
+  background:radial-gradient(circle at 50% 38%,#2a1f19 0%,var(--stone) 55%,#0d0907 100%);
+  box-shadow:0 0 0 3px var(--rim),0 0 0 9px #0b0806,0 18px 40px #000a,inset 0 -18px 40px #0008,inset 0 10px 24px #ffffff0d}
+#pad.off{opacity:.45}
+#pad::after{content:"";position:absolute;inset:18%;border-radius:50%;border:1px dashed #ffffff14;pointer-events:none}
+#hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:22%;
+  color:var(--dim);font-size:15px;pointer-events:none}
+#dot{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;pointer-events:none;opacity:0;
+  background:radial-gradient(circle,var(--glow) 0%,var(--lava) 35%,#ff7a2e00 70%);transition:opacity .12s}
+#dot.show{opacity:1}
+.ring{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:3px solid var(--glow);
+  pointer-events:none;animation:ring .45s ease-out forwards}
+@keyframes ring{to{transform:scale(3.2);opacity:0}}
+@media (prefers-reduced-motion:reduce){.ring{display:none}#dot{transition:none}}
+#status{min-height:24px;font-size:14px;color:var(--dim);text-align:center;max-width:520px}
+#status.bad{color:#ff8f7a}
+</style>
+</head>
+<body>
+<header>
+  <h1>ทัชแพดน้อง<small>แตะในวงกลม = แตะบนจอน้อง</small></h1>
+  <button id="btn" type="button">เชื่อมต่อ</button>
+</header>
+<main>
+  <div id="pad" class="off" aria-label="ทัชแพด: จอกลมของน้อง">
+    <div id="hint">กด "เชื่อมต่อ" แล้วเลือก PocketPet</div>
+    <div id="dot"></div>
+  </div>
+</main>
+<div id="status" role="status">ใช้ Chrome บน Android · เปิด Bluetooth ในมือถือก่อน</div>
+
+<script>
+{
+// Nordic UART (same as pet19_ble.h). Messages: "!T<x>,<y>" finger at x,y on the 466x466 screen, "!U" finger up.
+// (Later: a game joystick mode can send its own "!J..." messages on the same link.)
+const SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const SCR = 466;
+const btn = document.getElementById('btn'), pad = document.getElementById('pad'), dot = document.getElementById('dot');
+const hint = document.getElementById('hint'), st = document.getElementById('status');
+const enc = new TextEncoder();
+let dev = null, rx = null, q = [], busy = false, down = false;
+
+function say(t, bad) { st.textContent = t; st.classList.toggle('bad', !!bad); }
+function linked(on) {
+  pad.classList.toggle('off', !on);
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? 'ตัดการเชื่อมต่อ' : 'เชื่อมต่อ';
+  hint.style.display = on ? 'none' : 'flex';
+  if (!on) { rx = null; q = []; busy = false; }
+}
+
+// send in order; finger moves replace an older waiting move, so the link never falls behind
+function send(m) {
+  if (!rx) return;
+  if (m[1] === 'T' && q.length && q[q.length - 1][1] === 'T') q[q.length - 1] = m; else q.push(m);
+  pump();
+}
+async function pump() {
+  if (busy || !rx || !q.length) return;
+  busy = true;
+  const m = q.shift();
+  try { await rx.writeValueWithoutResponse(enc.encode(m)); }
+  catch (e) { try { await rx.writeValue(enc.encode(m)); } catch (e2) { say('ส่งไม่ได้: ' + e2.message, true); } }
+  busy = false;
+  pump();
+}
+
+async function connect() {
+  if (!navigator.bluetooth) { say('เบราว์เซอร์นี้ใช้ Bluetooth ไม่ได้ ลองเปิดใน Chrome บน Android', true); return; }
+  try {
+    say('กำลังหา PocketPet...');
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'PocketPet' }], optionalServices: [SVC] });
+    dev.addEventListener('gattserverdisconnected', () => { linked(false); say('หลุดการเชื่อมต่อแล้ว กดเชื่อมต่อใหม่ได้'); });
+    say('กำลังเชื่อมต่อ ' + dev.name + '...');
+    const srv = await dev.gatt.connect();
+    rx = await (await srv.getPrimaryService(SVC)).getCharacteristic(RX);
+    linked(true);
+    say('ต่อกับ ' + dev.name + ' แล้ว แตะในวงกลมได้เลย');
+  } catch (e) {
+    linked(false);
+    if (e.name === 'NotFoundError') say('ยังไม่ได้เลือกน้อง (หรือหาไม่เจอ) ลองใหม่อีกครั้ง');
+    else if (e.name === 'SecurityError') say('หน้านี้ไม่ได้รับอนุญาตให้ใช้ Bluetooth: ' + e.message, true);
+    else say('ต่อไม่ได้: ' + e.message, true);
+  }
+}
+btn.addEventListener('click', () => {
+  if (rx && dev) { dev.gatt.disconnect(); linked(false); say('ตัดการเชื่อมต่อแล้ว'); }
+  else connect();
+});
+
+// finger on the pad -> pet screen pixels (0..465), same spot as on the round screen
+function spot(ev) {
+  const r = pad.getBoundingClientRect();
+  const fx = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+  const fy = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+  dot.style.left = (fx * 100) + '%'; dot.style.top = (fy * 100) + '%';
+  return '!T' + Math.round(fx * (SCR - 1)) + ',' + Math.round(fy * (SCR - 1));
+}
+pad.addEventListener('pointerdown', ev => {
+  if (!rx) { say('กด "เชื่อมต่อ" ก่อนนะ'); return; }
+  ev.preventDefault();
+  pad.setPointerCapture(ev.pointerId);
+  down = true;
+  send(spot(ev));
+  dot.classList.add('show');
+  const ring = document.createElement('div');
+  ring.className = 'ring'; ring.style.left = dot.style.left; ring.style.top = dot.style.top;
+  pad.appendChild(ring); setTimeout(() => ring.remove(), 500);
+});
+pad.addEventListener('pointermove', ev => { if (down) send(spot(ev)); });
+function lift() { if (!down) return; down = false; dot.classList.remove('show'); send('!U'); }
+pad.addEventListener('pointerup', lift);
+pad.addEventListener('pointercancel', lift);
+pad.addEventListener('contextmenu', ev => ev.preventDefault());
+}
+</script>
+</body>
+</html>
