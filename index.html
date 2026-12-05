@@ -145,6 +145,8 @@ function lift() { if (!down) return; down = false; dot.classList.remove('show');
 pad.addEventListener('pointerup', lift);
 pad.addEventListener('pointercancel', lift);
 pad.addEventListener('contextmenu', ev => ev.preventDefault());
+// app helper (sw.js): lets Chrome install this page as an app
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
 </body>
